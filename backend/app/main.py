@@ -168,6 +168,9 @@ async def get_anomalies_get(db: Session = Depends(database.get_db)):
 async def get_anomalies_post(payload: dict = Body(default=None), db: Session = Depends(database.get_db)):
     return _resolve_anomalies(payload, db)
 
+from app.new_endpoints import register_new_endpoints
+register_new_endpoints(app)
+
 from fastapi.staticfiles import StaticFiles
 import os
 
