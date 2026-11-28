@@ -32,7 +32,9 @@ def register_new_endpoints(app: FastAPI):
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
     def _load_models():
-        """Load sklearn models and return (scaler, rain_model, temp_model) or Nones."""
+        """Return loaded models from predictor singleton, falling back to disk."""
+        if predictor.is_loaded:
+            return predictor.scaler, predictor.rain_model, predictor.temp_model
         try:
             scaler = joblib.load(os.path.join(base_dir, "models", "scaler.pkl"))
             rain_model = joblib.load(os.path.join(base_dir, "models", "rain_model.pkl"))
@@ -238,7 +240,7 @@ def register_new_endpoints(app: FastAPI):
                     "humidity": round(actual_humidity, 0),
                 },
                 "errors": {"temperature": temp_error},
-                "accuracies": {"temperature": temp_accuracy},
+                "accuracies": {"temperature": temp_accuracy, "humidity": None},
             })
 
         # Summary
@@ -270,20 +272,32 @@ def register_new_endpoints(app: FastAPI):
         if scaler is None:
             return []
 
-        # Get current sensor readings
-        latest = database.get_latest_reading(db)
+        # Get current sensor readings (skip DB query when payload already provides current)
         if payload and payload.get("current"):
-            current = payload["current"]
-        elif latest:
+            raw = payload["current"]
+            raw_aqi = raw.get("air_quality")
+            if raw_aqi is None:
+                raw_aqi = raw.get("aqi")
+            raw_press = raw.get("pressure")
             current = {
-                "temperature": latest.temperature or 25.0,
-                "humidity": latest.humidity or 60.0,
-                "pressure": latest.pressure if (latest.pressure and latest.pressure > 500) else 1013.25,
-                "air_quality": latest.air_quality or 50.0,
-                "windSpeed": 10.0,
+                "temperature": raw.get("temperature") if raw.get("temperature") is not None else 25.0,
+                "humidity": raw.get("humidity") if raw.get("humidity") is not None else 60.0,
+                "pressure": raw_press if (raw_press is not None and raw_press > 500) else 1013.25,
+                "air_quality": raw_aqi if raw_aqi is not None else 50.0,
+                "windSpeed": raw.get("windSpeed") if raw.get("windSpeed") is not None else 10.0,
             }
         else:
-            current = {"temperature": 25, "humidity": 60, "pressure": 1013.25, "air_quality": 50, "windSpeed": 10}
+            latest = database.get_latest_reading(db)
+            if latest:
+                current = {
+                    "temperature": latest.temperature or 25.0,
+                    "humidity": latest.humidity or 60.0,
+                    "pressure": latest.pressure if (latest.pressure and latest.pressure > 500) else 1013.25,
+                    "air_quality": latest.air_quality or 50.0,
+                    "windSpeed": 10.0,
+                }
+            else:
+                current = {"temperature": 25, "humidity": 60, "pressure": 1013.25, "air_quality": 50, "windSpeed": 10}
 
         feature_names = ["temperature", "humidity", "pressure", "air_quality"]
 
@@ -697,28 +711,37 @@ def register_new_endpoints(app: FastAPI):
         payload: dict = Body(default=None),
         db: Session = Depends(database.get_db),
     ):
-        latest = database.get_latest_reading(db)
-
         if payload and payload.get("current"):
             c = payload["current"]
-        elif latest:
-            c = {
-                "temperature": latest.temperature or 25,
-                "humidity": latest.humidity or 60,
-                "pressure": latest.pressure if (latest.pressure and latest.pressure > 500) else 1013.25,
-                "aqi": latest.air_quality or 50,
-                "rain": latest.rain or "No Rain",
-                "sunlight": latest.sunlight or "Bright",
-            }
+            based_on_live = True
         else:
-            c = {"temperature": 25, "humidity": 60, "pressure": 1013, "aqi": 50, "rain": "No Rain", "sunlight": "Bright"}
+            latest = database.get_latest_reading(db)
+            based_on_live = latest is not None
+            if latest:
+                c = {
+                    "temperature": latest.temperature or 25,
+                    "humidity": latest.humidity or 60,
+                    "pressure": latest.pressure if (latest.pressure and latest.pressure > 500) else 1013.25,
+                    "aqi": latest.air_quality or 50,
+                    "rain": latest.rain or "No Rain",
+                    "sunlight": latest.sunlight or "Bright",
+                }
+            else:
+                c = {"temperature": 25, "humidity": 60, "pressure": 1013, "aqi": 50, "rain": "No Rain", "sunlight": "Bright"}
 
-        temp = c.get("temperature", 25)
-        humidity = c.get("humidity", 60)
-        aqi = c.get("aqi", c.get("air_quality", 50))
-        rain = c.get("rain", "No Rain")
-        sunlight = c.get("sunlight", "Bright")
-        wind_speed = c.get("windSpeed", 10)
+        temp = c.get("temperature") if c.get("temperature") is not None else 25
+        humidity = c.get("humidity") if c.get("humidity") is not None else 60
+        aqi = c.get("aqi") if c.get("aqi") is not None else (c.get("air_quality") if c.get("air_quality") is not None else 50)
+        rain_val = c.get("rain", "No Rain")
+        rain_status = c.get("rainStatus")
+        is_raining = (
+            rain_val is True
+            or str(rain_val).strip().lower() == "raining"
+            or str(rain_status or "").strip().lower() == "raining"
+        )
+        rain = "Raining" if is_raining else "No Rain"
+        sunlight = c.get("sunlight") or "Bright"
+        wind_speed = c.get("windSpeed") if c.get("windSpeed") is not None else 10
 
         hr = datetime.now().hour
         uv = 6 if (sunlight == "Bright" and 10 <= hr <= 16) else (3 if sunlight == "Bright" else 0)
@@ -803,5 +826,5 @@ def register_new_endpoints(app: FastAPI):
             "doDont": {"dos": dos, "donts": donts},
             "safetyAlerts": alerts,
             "condition": condition,
-            "basedOnLiveData": latest is not None,
+            "basedOnLiveData": based_on_live,
         }

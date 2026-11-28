@@ -6,9 +6,9 @@ backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if backend_dir not in sys.path:
     sys.path.insert(0, backend_dir)
 
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, Response
 from pydantic import BaseModel
-from typing import List
+from typing import List, Optional
 from sqlalchemy.orm import Session
 from app import database
 from fastapi.middleware.cors import CORSMiddleware
@@ -49,7 +49,28 @@ async def get_current_weather(db: Session = Depends(database.get_db)):
     return latest
 
 @app.get("/api/weather/history")
-async def get_weather_history(limit: int = 24, db: Session = Depends(database.get_db)):
+async def get_weather_history(
+    response: Response,
+    limit: int = 24,
+    range: Optional[str] = None,
+    db: Session = Depends(database.get_db),
+):
+    from datetime import timedelta
+    total_count = database.get_total_readings_count(db)
+    response.headers["X-Total-Readings"] = str(total_count)
+
+    range_hours = {
+        "1h": 1,
+        "6h": 6,
+        "12h": 12,
+        "24h": 24,
+        "7d": 24 * 7,
+        "30d": 24 * 30,
+    }
+    if range and range in range_hours:
+        since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=range_hours[range])
+        return database.get_history_since(db, since, limit=max(limit, 240))
+
     history = database.get_history(db, limit)
     return history
 

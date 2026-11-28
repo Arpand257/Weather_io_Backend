@@ -60,6 +60,18 @@ def get_latest_reading(db: Session):
 def get_history(db: Session, limit: int = 24):
     return db.query(Reading).order_by(Reading.timestamp.desc()).limit(limit).all()
 
+def get_history_since(db: Session, since: datetime, limit: int = 500):
+    return (
+        db.query(Reading)
+        .filter(Reading.timestamp >= since)
+        .order_by(Reading.timestamp.asc())
+        .limit(limit)
+        .all()
+    )
+
+def get_total_readings_count(db: Session) -> int:
+    return db.query(Reading).count()
+
 def get_readings_count_since(db: Session, since: datetime) -> int:
     return db.query(Reading).filter(Reading.timestamp >= since).count()
 
