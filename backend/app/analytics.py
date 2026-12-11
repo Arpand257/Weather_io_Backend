@@ -144,7 +144,7 @@ def calculate_weather_score(data: dict) -> dict:
     }
 
 
-def calculate_device_health(latest, readings_today_count: int = 0, first_reading = None) -> dict:
+def calculate_device_health(latest, readings_today_count: int = 0, first_reading = None, location: dict = None) -> dict:
     """
     Computes real-time hardware status for ESP8266 weather station and individual sensors.
     """
@@ -196,10 +196,10 @@ def calculate_device_health(latest, readings_today_count: int = 0, first_reading
             "dataRate": "1 reading / 5 min" if is_online else "Offline",
             "battery": 100,
             "location": {
-                "lat": 22.7383,
-                "lng": 88.4797,
-                "city": "Barrackpore",
-                "state": "West Bengal",
+                "lat": round(float(location["lat"]), 6) if (location and location.get("lat") is not None) else 22.7383,
+                "lng": round(float(location["lng"]), 6) if (location and location.get("lng") is not None) else 88.4797,
+                "city": (location.get("city") if location and location.get("city") else "Barrackpore"),
+                "state": (location.get("state") if location and location.get("state") else "West Bengal"),
             },
         },
         "sensors": sensors,

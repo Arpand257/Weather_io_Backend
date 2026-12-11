@@ -179,3 +179,84 @@ def test_weather_forecast_returns_seven_days(monkeypatch):
     required_keys = {"date", "day", "condition", "high", "low", "rainProbability", "humidity", "wind"}
     for day_entry in forecast:
         assert required_keys.issubset(day_entry.keys())
+
+
+def test_ingest_persists_custom_coordinates_for_iot_health_and_solar_predict(monkeypatch, tmp_path):
+    cfg_file = tmp_path / "station_config.json"
+    monkeypatch.setenv("STATION_CONFIG_PATH", str(cfg_file))
+
+    recorded_payloads = []
+    monkeypatch.setattr(main_module.database, "insert_reading", lambda db, data: recorded_payloads.append(data))
+    monkeypatch.setattr(main_module.database, "get_latest_reading", lambda db: _make_reading(minutes_ago=1))
+    monkeypatch.setattr(main_module.database, "get_readings_count_since", lambda db, since: 10)
+    monkeypatch.setattr(main_module.database, "get_first_reading", lambda db: _make_reading(minutes_ago=60))
+
+    ingest_resp = client.post(
+        "/api/ingest",
+        json={
+            "temperature": 18.4,
+            "humidity": 64.0,
+            "pressure": 1015.2,
+            "air_quality": 38.0,
+            "sunlight": "Bright",
+            "rain": "No Rain",
+            "device_time": "2026-12-11 10:00:00",
+            "latitude": 51.507351,
+            "longitude": -0.127758,
+            "tz_offset": 0,
+        },
+    )
+    assert ingest_resp.status_code == 200
+    assert ingest_resp.json() == {"status": "success", "recorded": True}
+    assert recorded_payloads[-1]["latitude"] == pytest.approx(51.507351)
+    assert recorded_payloads[-1]["longitude"] == pytest.approx(-0.127758)
+    assert recorded_payloads[-1]["tz_offset"] == 0
+
+    health_resp = client.get("/api/iot/health")
+    assert health_resp.status_code == 200
+    loc = health_resp.json()["device"]["location"]
+    assert loc["lat"] == pytest.approx(51.507351, abs=1e-6)
+    assert loc["lng"] == pytest.approx(-0.127758, abs=1e-6)
+    assert loc["city"] == "Custom Station"
+    assert "51.5074°N" in loc["state"]
+
+    captured_predict_coords = {}
+
+    def fake_predict(recent_data, lat=None, lon=None):
+        captured_predict_coords["lat"] = lat
+        captured_predict_coords["lon"] = lon
+        return {"rain_tomorrow": False, "predicted_max_temp": 19.0, "sun_azimuth": 170.0, "sun_elevation": 15.0}
+
+    monkeypatch.setattr(main_module.predictor, "predict", fake_predict)
+    predict_resp = client.get("/api/weather/predict")
+    assert predict_resp.status_code == 200
+    assert captured_predict_coords["lat"] == pytest.approx(51.507351, abs=1e-6)
+    assert captured_predict_coords["lon"] == pytest.approx(-0.127758, abs=1e-6)
+
+
+def test_insert_reading_converts_local_device_time_using_tz_offset():
+    added = []
+
+    class DummyDB:
+        def add(self, obj):
+            added.append(obj)
+
+        def commit(self):
+            pass
+
+        def refresh(self, obj):
+            pass
+
+    database.insert_reading(
+        DummyDB(),
+        {
+            "temperature": 27.0,
+            "humidity": 65.0,
+            "pressure": 1010.0,
+            "air_quality": 50.0,
+            "device_time": "2026-12-11 15:30:00",
+            "tz_offset": 330,
+        },
+    )
+    assert len(added) == 1
+    assert added[0].timestamp.replace(tzinfo=None) == datetime(2026, 12, 11, 10, 0, 0)

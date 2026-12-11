@@ -28,9 +28,12 @@ class SensorData(BaseModel):
     humidity: float
     pressure: float
     air_quality: float
-    sunlight: str = None
-    rain: str = None
-    device_time: str = None
+    sunlight: Optional[str] = None
+    rain: Optional[str] = None
+    device_time: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    tz_offset: Optional[int] = None
 
 @app.get("/api/health")
 async def health_check():
@@ -39,6 +42,14 @@ async def health_check():
 @app.post("/api/ingest")
 async def ingest_data(data: SensorData, db: Session = Depends(database.get_db)):
     database.insert_reading(db, data.model_dump())
+    if data.latitude is not None and data.longitude is not None:
+        database.update_station_config(
+            lat=data.latitude,
+            lng=data.longitude,
+            tz_offset=data.tz_offset,
+        )
+    elif data.tz_offset is not None:
+        database.update_station_config(tz_offset=data.tz_offset)
     return {"status": "success", "recorded": True}
 
 @app.get("/api/weather/current")
@@ -97,7 +108,12 @@ async def predict_weather(db: Session = Depends(database.get_db)):
         }
         based_on_live = False
 
-    prediction = predictor.predict(recent_data)
+    station = database.get_station_config()
+    prediction = predictor.predict(
+        recent_data,
+        lat=station.get("lat", 22.738318),
+        lon=station.get("lng", 88.479709),
+    )
     if isinstance(prediction, dict):
         prediction["based_on_live_data"] = based_on_live
     return prediction
@@ -147,7 +163,8 @@ async def get_device_health_endpoint(db: Session = Depends(database.get_db)):
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     count_today = database.get_readings_count_since(db, today_start)
     first_reading = database.get_first_reading(db)
-    return calculate_device_health(latest, count_today, first_reading)
+    station = database.get_station_config()
+    return calculate_device_health(latest, count_today, first_reading, location=station)
 
 def _resolve_anomalies(payload: dict, db: Session):
     history_data = []
