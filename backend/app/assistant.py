@@ -176,7 +176,7 @@ def build_weather_context(db_session, payload_context: Optional[Dict[str, Any]] 
         temp = float(fe_current.get("temperature", 25.0))
         humidity = float(fe_current.get("humidity", 60.0))
         pressure = float(fe_current.get("pressure", 1013.25))
-        aqi = float(fe_current.get("aqi", 50.0))
+        aqi = float(fe_current.get("air_quality", fe_current.get("aqi", 50.0)))
         rain_status = "Raining" if fe_current.get("rain") else (fe_current.get("rainStatus") or "No Rain")
         sunlight = fe_current.get("sunlight") or "Bright"
         data_age_mins = 0.0
@@ -331,6 +331,7 @@ _INTENT_EXAMPLES: Dict[str, List[str]] = {
         "good weather for workout or outdoor work",
     ],
     "rain_precipitation": [
+        "is it going to rain tomorrow",
         "will it rain today or tomorrow",
         "do i need an umbrella right now",
         "rain probability and precipitation chance",
@@ -522,6 +523,8 @@ def _generate_local_nlu_response(
     q_lower = query.lower()
     ranked = _NLU.score_intents(query)
     top_intent, top_score = ranked[0]
+    if re.search(r"\b(compare|comparison|versus|vs)\b", q_lower):
+        top_intent, top_score = "external_compare", 1.0
 
     # Follow-up resolution using conversation history
     if _is_followup_query(query):
@@ -755,21 +758,24 @@ def _generate_local_nlu_response(
                 city_name = ec.get("city") or (ext.get("location") or {}).get("city") or "Selected City"
                 tdiff = round(c["temperature"] - float(ec.get("temperature", c["temperature"])), 1)
                 hdiff = round(c["humidity"] - float(ec.get("humidity", c["humidity"])), 1)
+                source = "The station" if ctx["has_live_db"] else "The sample reading"
+                temperature = f"{abs(tdiff)}°C {'warmer' if tdiff > 0 else 'cooler'}" if tdiff else "at the same temperature"
+                humidity = f"{abs(hdiff)} percentage points {'higher' if hdiff > 0 else 'lower'}" if hdiff else "unchanged"
                 parts.append(
-                    f"Compared to **{city_name}** ({ec.get('temperature')}°C, {ec.get('humidity')}% humidity), "
-                    f"your local IoT station ({c['temperature']}°C, {c['humidity']}%) is **{abs(tdiff)}°C {'warmer' if tdiff > 0 else 'cooler'}** and **{abs(hdiff)}% {'more' if hdiff > 0 else 'less'} humid**."
+                    f"{city_name} has {ec.get('temperature')}°C and {ec.get('humidity')}% humidity. "
+                    f"{source} is {temperature} ({c['temperature']}°C), with humidity {humidity} ({c['humidity']}%)."
                 )
                 add_source(city_name, f"{ec.get('temperature')}°C • {ec.get('humidity')}%", "EXTERNAL")
                 add_source("Local IoT", f"{c['temperature']}°C • {c['humidity']}%", c["source_type"])
             else:
-                parts.append("No external city is currently selected in Search. Search for a city first so I can compare it side-by-side against your live IoT station.")
+                parts.append("Open Compare and select a city or your device location, then ask me to compare again.")
 
         else:  # summary_briefing
             rain_pct = pred.get("rain_probability_pct", 15.0)
             pred_max = pred.get("predicted_max_temp", c["temperature"])
             anom_note = f" ⚠️ {len(anomalies)} anomaly alert(s) active." if anomalies else " No anomalies detected."
             parts.append(
-                f"**Live Briefing:** {c['temperature']}°C (feels {c['feels_like']}°C), {c['humidity']}% humidity, "
+                f"**Weather briefing:** {c['temperature']}°C (feels {c['feels_like']}°C), {c['humidity']}% humidity, "
                 f"pressure {c['pressure']} hPa ({h['pressure_trend']}), AQI {c['air_quality']} ({c['aqi_info']['label']}), "
                 f"UV {c['uv_index']} ({c['uv_info']['label']}), rain status: {c['rain_status']}. "
                 f"Weather Score: **{score_info['score']}/100 ({score_info['label']})**. "
@@ -811,7 +817,7 @@ def _resolve_llm_config(llm_config: Optional[Dict[str, Any]]) -> Optional[Dict[s
     provider = (cfg.get("provider") or os.getenv("LLM_PROVIDER") or "").strip().lower()
     api_key = (cfg.get("apiKey") or "").strip()
     model = (cfg.get("model") or "").strip()
-    base_url = (cfg.get("baseUrl") or "").strip()
+    # Only server configuration may choose where model credentials are sent.
 
     # Auto-detect from environment if provider is auto/unset
     if provider in ("", "auto"):
@@ -829,7 +835,6 @@ def _resolve_llm_config(llm_config: Optional[Dict[str, Any]]) -> Optional[Dict[s
             api_key = os.getenv("GROQ_API_KEY", "")
         elif os.getenv("OLLAMA_URL"):
             provider = "ollama"
-            base_url = os.getenv("OLLAMA_URL", "http://localhost:11434")
         else:
             return None
 
@@ -847,7 +852,7 @@ def _resolve_llm_config(llm_config: Optional[Dict[str, Any]]) -> Optional[Dict[s
             "provider": "openai",
             "api_key": key,
             "model": model or os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-            "base_url": (base_url or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/"),
+            "base_url": (os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1").rstrip("/"),
         }
 
     if provider == "groq":
@@ -862,7 +867,7 @@ def _resolve_llm_config(llm_config: Optional[Dict[str, Any]]) -> Optional[Dict[s
         }
 
     if provider == "ollama":
-        url = (base_url or os.getenv("OLLAMA_URL") or "http://localhost:11434").rstrip("/")
+        url = (os.getenv("OLLAMA_URL") or "http://localhost:11434").rstrip("/")
         return {"provider": "ollama", "api_key": "", "model": model or os.getenv("OLLAMA_MODEL", "llama3.2"), "base_url": url}
 
     return None

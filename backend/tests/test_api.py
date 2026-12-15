@@ -9,6 +9,23 @@ from app.main import app
 
 client = TestClient(app)
 
+def test_dashboard():
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "SmartWeatherDash" in response.text
+    for asset in ("app.js", "atmosphere.js", "style.css", "explore.js", "explore.css",
+                  "history.js", "history.css", "feed.js", "feed.css"):
+        assert f'"./{asset}"' in response.text
+    for asset in ("app.js", "atmosphere.js", "style.css", "icons.svg", "inter.woff2",
+                  "explore.js", "explore.css", "history.js", "history.css", "feed.js", "feed.css",
+                  "leaflet/leaflet.js", "leaflet/leaflet.css"):
+        assert client.get(f"/{asset}").status_code == 200
+    for scene in ("storm", "clear"):
+        for width in (960, 1600):
+            image = client.get(f"/{scene}-{width}.webp")
+            assert image.status_code == 200
+            assert image.content[8:12] == b"WEBP"
+
 def test_health_check():
     response = client.get("/api/health")
     assert response.status_code == 200

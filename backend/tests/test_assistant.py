@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-os.environ["DATABASE_URL"] = "sqlite:///:memory:"
+os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import assistant, database
@@ -17,13 +17,34 @@ def _override_get_db():
     yield None
 
 
-app.dependency_overrides[database.get_db] = _override_get_db
+@pytest.fixture(autouse=True)
+def isolated_assistant_db(monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, database.get_db, _override_get_db)
 
 
 def test_nlu_typo_and_multi_intent():
     ranked = assistant._NLU.score_intents("shuld i go joging and is it going to rain tmrw?")
     top_intents = {name for name, sc in ranked[:3] if sc > 0.35}
     assert "outdoor_activity" in top_intents or "rain_precipitation" in top_intents
+
+
+def test_assistant_comparison_uses_sample_without_claiming_live_data(monkeypatch):
+    monkeypatch.setattr(assistant.database, "get_latest_reading", lambda db: None)
+    monkeypatch.setattr(assistant.database, "get_history", lambda db, limit: [])
+    monkeypatch.setattr(assistant.database, "get_readings_count_since", lambda db, since: 0)
+    monkeypatch.setattr(assistant.database, "get_first_reading", lambda db: None)
+    monkeypatch.setattr(assistant, "_resolve_llm_config", lambda config: None)
+    response = TestClient(app).post("/api/ai/assistant", json={
+        "query": "Compare my station with the selected city",
+        "context": {
+            "iotData": {"current": {"temperature": 25, "humidity": 55, "air_quality": 67}},
+            "externalWeather": {"current": {"city": "London", "temperature": 25, "humidity": 60}},
+        },
+    }).json()
+    assert response["topic"] == "external_compare"
+    assert "sample reading" in response["answer"]
+    assert "same temperature" in response["answer"]
+    assert "5.0 percentage points lower" in response["answer"]
 
 
 def test_assistant_api_with_live_context_and_followup(monkeypatch):

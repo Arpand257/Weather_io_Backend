@@ -1,6 +1,10 @@
 import sys
 import os
 
+# Inference uses small feature batches. Avoid reserving a BLAS workspace
+# for every CPU thread, while respecting deployments with their own setting.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 # Ensure backend root is in sys.path so 'from app import ...' works from any directory
 backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if backend_dir not in sys.path:
@@ -17,11 +21,14 @@ app = FastAPI(title="SmartWeatherDash API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=r"http://(localhost|127\.0\.0\.1|\[::1\]):55[0-9]{2}",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+from app.accounts import router as accounts_router
+app.include_router(accounts_router)
 
 class SensorData(BaseModel):
     temperature: float
@@ -209,13 +216,15 @@ async def get_anomalies_post(payload: dict = Body(default=None), db: Session = D
 from app.new_endpoints import register_new_endpoints
 register_new_endpoints(app)
 
+# Keep the dashboard and API on the same origin.
 from fastapi.staticfiles import StaticFiles
-import os
 
-# Get path to weather-io folder (two directories up from app, then into weather-io)
-frontend_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "weather-io")
+frontend_dir = os.path.join(os.path.dirname(backend_dir), "frontend")
+if os.path.isdir(frontend_dir):
+    app.mount("/assets", StaticFiles(directory=frontend_dir), name="assets")
 
-app.mount("/", StaticFiles(directory=frontend_path, html=True), name="frontend")
+    # Register last so API routes take priority over static files.
+    app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="dashboard")
 
 if __name__ == "__main__":
     import uvicorn

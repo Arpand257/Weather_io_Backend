@@ -1,9 +1,10 @@
 fastapi
 uvicorn
-scikit-learn
+scikit-learn==1.9.0
 sqlalchemy
 pydantic
 pytest
 psycopg2-binary
 pandas
 joblib
+httpx
