@@ -152,7 +152,7 @@ void sendWeatherData() {
 
   json += ",\"device_time\":\"";
   json += String(timeStringBuff);
-  json += "\"";
+  json += "\",\"tz_offset\":330";
 
   json += "}";
 

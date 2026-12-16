@@ -635,19 +635,56 @@ def register_new_endpoints(app: FastAPI):
     async def get_forecast(db: Session = Depends(database.get_db)):
         latest = database.get_latest_reading(db)
         scaler_obj, rain_mdl, temp_mdl = _load_models()
+        station = database.get_station_config()
+        lat = float(station.get("lat", 22.738318))
+        lng = float(station.get("lng", 88.479709))
+        tz_offset = int(station.get("tz_offset", 330))
 
-        base_temp = latest.temperature if (latest and latest.temperature) else 25.0
-        base_humidity = latest.humidity if (latest and latest.humidity) else 60.0
-        base_pressure = latest.pressure if (latest and latest.pressure and latest.pressure > 500) else 1013.25
-        base_aqi = latest.air_quality if (latest and latest.air_quality) else 50.0
+        base_temp = latest.temperature if (latest and latest.temperature is not None) else 25.0
+        base_humidity = latest.humidity if (latest and latest.humidity is not None) else 60.0
+        base_pressure = latest.pressure if (latest and latest.pressure is not None and latest.pressure > 500) else 1013.25
+        base_aqi = latest.air_quality if (latest and latest.air_quality is not None) else 50.0
 
-        now = datetime.now()
-        day_names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+        now_local = datetime.now(timezone.utc) + timedelta(minutes=tz_offset)
         forecast_days = []
 
+        def _solar_clock(local_date, sunrise: bool) -> Optional[str]:
+            day_of_year = local_date.timetuple().tm_yday
+            gamma = 2.0 * math.pi / 365.0 * (day_of_year - 1)
+            eqtime = 229.18 * (
+                0.000075
+                + 0.001868 * math.cos(gamma)
+                - 0.032077 * math.sin(gamma)
+                - 0.014615 * math.cos(2 * gamma)
+                - 0.040849 * math.sin(2 * gamma)
+            )
+            decl = (
+                0.006918
+                - 0.399912 * math.cos(gamma)
+                + 0.070257 * math.sin(gamma)
+                - 0.006758 * math.cos(2 * gamma)
+                + 0.000907 * math.sin(2 * gamma)
+                - 0.002697 * math.cos(3 * gamma)
+                + 0.00148 * math.sin(3 * gamma)
+            )
+            lat_rad = math.radians(lat)
+            denom = math.cos(lat_rad) * math.cos(decl)
+            if abs(denom) < 1e-9:
+                return None
+            cos_ha = (math.cos(math.radians(90.833)) / denom) - math.tan(lat_rad) * math.tan(decl)
+            if cos_ha < -1.0 or cos_ha > 1.0:
+                return None
+            ha_deg = math.degrees(math.acos(cos_ha))
+            utc_mins = (720.0 - 4.0 * (lng + ha_deg) - eqtime) if sunrise else (720.0 - 4.0 * (lng - ha_deg) - eqtime)
+            local_mins = round(utc_mins + tz_offset) % 1440
+            hour_24, minute = divmod(local_mins, 60)
+            suffix = "AM" if hour_24 < 12 else "PM"
+            hour_12 = hour_24 % 12 or 12
+            return f"{hour_12}:{minute:02d} {suffix}"
+
         for i in range(7):
-            d = now + timedelta(days=i)
-            day_label = "Today" if i == 0 else ("Tomorrow" if i == 1 else day_names[d.weekday()])
+            d = now_local + timedelta(days=i)
+            day_label = "Today" if i == 0 else ("Tomorrow" if i == 1 else d.strftime("%A"))
 
             # Add slight daily variation
             temp_var = (math.sin(i * 0.8) * 2) + (i * 0.3 - 1)
@@ -689,7 +726,7 @@ def register_new_endpoints(app: FastAPI):
                 conditions_pool = ["sunny", "partly_cloudy", "sunny", "partly_cloudy", "cloudy", "sunny", "partly_cloudy"]
                 condition = conditions_pool[i % len(conditions_pool)]
 
-            forecast_days.append({
+            day_entry = {
                 "date": d.strftime("%b %d"),
                 "day": day_label,
                 "condition": condition,
@@ -698,7 +735,13 @@ def register_new_endpoints(app: FastAPI):
                 "rainProbability": rain_pct,
                 "humidity": day_hum,
                 "wind": round(8 + math.sin(i * 0.7) * 6, 0),
-            })
+            }
+            sr = _solar_clock(d, sunrise=True)
+            ss = _solar_clock(d, sunrise=False)
+            if sr and ss:
+                day_entry["sunrise"] = sr
+                day_entry["sunset"] = ss
+            forecast_days.append(day_entry)
 
         return forecast_days
 

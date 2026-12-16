@@ -1,4 +1,4 @@
-weather-io/
+Weather-IQ-/
 __pycache__/
 *.pyc
 .env
@@ -6,3 +6,5 @@ __pycache__/
 venv/
 .pytest_cache/
 .benchmarks/
+backend/accounts.json
+backend/station_config.json

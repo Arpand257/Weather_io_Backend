@@ -14,7 +14,7 @@ class Reading(Base):
     __tablename__ = "readings"
     
     id = Column(Integer, primary_key=True, index=True)
-    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    timestamp = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))
     temperature = Column(Float)
     humidity = Column(Float)
     pressure = Column(Float)
@@ -43,7 +43,19 @@ DEFAULT_STATION_CONFIG = {
     "tz_offset": 330,
     "city": "Barrackpore",
     "state": "West Bengal",
+    "device_name": "SmartWeather Station NodeMCU",
+    "location_name": "",
+    "custom_location_name": False,
+    "dashboard_locked": False,
+    "esp_device_name": "",
+    "esp_location_name": "",
 }
+
+
+def _clean_label(value, max_len: int) -> str:
+    if value is None:
+        return ""
+    return " ".join(str(value).split())[:max_len]
 
 
 def _format_coord_state(lat: float, lng: float) -> str:
@@ -62,7 +74,7 @@ def _valid_lat_lng(lat, lng) -> bool:
 
 
 def get_station_config() -> dict:
-    """Return active station coordinates and timezone offset (falls back to Barrackpore defaults)."""
+    """Return active station coordinates, labels, and timezone offset (falls back to Barrackpore defaults)."""
     cfg = dict(DEFAULT_STATION_CONFIG)
     path = _default_station_config_path()
     try:
@@ -73,10 +85,24 @@ def get_station_config() -> dict:
                 if _valid_lat_lng(saved.get("lat"), saved.get("lng")):
                     cfg["lat"] = round(float(saved["lat"]), 6)
                     cfg["lng"] = round(float(saved["lng"]), 6)
-                    if saved.get("city"):
-                        cfg["city"] = str(saved["city"])
-                    if saved.get("state"):
-                        cfg["state"] = str(saved["state"])
+                if saved.get("city"):
+                    cfg["city"] = str(saved["city"])
+                    cfg["state"] = str(saved["state"]) if saved.get("state") is not None else ""
+                if saved.get("location_name"):
+                    cfg["location_name"] = str(saved["location_name"])
+                if saved.get("custom_location_name") is not None:
+                    cfg["custom_location_name"] = bool(saved["custom_location_name"])
+                if saved.get("device_name"):
+                    cfg["device_name"] = str(saved["device_name"])
+                if saved.get("dashboard_locked") is not None:
+                    cfg["dashboard_locked"] = bool(saved["dashboard_locked"])
+                if saved.get("esp_device_name"):
+                    cfg["esp_device_name"] = str(saved["esp_device_name"])
+                if saved.get("esp_location_name"):
+                    cfg["esp_location_name"] = str(saved["esp_location_name"])
+                if saved.get("esp_lat") is not None and saved.get("esp_lng") is not None:
+                    cfg["esp_lat"] = saved.get("esp_lat")
+                    cfg["esp_lng"] = saved.get("esp_lng")
                 if saved.get("tz_offset") is not None:
                     tz = int(saved["tz_offset"])
                     if -720 <= tz <= 840:
@@ -86,22 +112,75 @@ def get_station_config() -> dict:
     return cfg
 
 
-def update_station_config(lat: float = None, lng: float = None, tz_offset: int = None) -> dict:
-    """Persist configured station coordinates and/or timezone offset to JSON sidecar."""
+def update_station_config(
+    lat: float = None,
+    lng: float = None,
+    tz_offset: int = None,
+    location_name: str = None,
+    device_name: str = None,
+    source: str = "esp",
+) -> dict:
+    """Persist configured station coordinates, custom labels, and/or timezone offset to JSON sidecar."""
     cfg = get_station_config()
     changed = False
 
-    if lat is not None and lng is not None and _valid_lat_lng(lat, lng):
+    clean_loc = _clean_label(location_name, 80)
+    clean_dev = _clean_label(device_name, 64)
+    has_coords = lat is not None and lng is not None and _valid_lat_lng(lat, lng)
+
+    if source == "dashboard":
+        if not cfg.get("dashboard_locked"):
+            cfg["esp_location_name"] = cfg.get("location_name") or f"{cfg.get('city', '')}, {cfg.get('state', '')}".strip(", ")
+            cfg["esp_device_name"] = cfg.get("device_name") or DEFAULT_STATION_CONFIG["device_name"]
+            cfg["esp_lat"] = cfg.get("lat")
+            cfg["esp_lng"] = cfg.get("lng")
+        cfg["dashboard_locked"] = True
+        changed = True
+    elif cfg.get("dashboard_locked"):
+        esp_changed = False
+        if clean_loc and clean_loc != cfg.get("esp_location_name", ""):
+            esp_changed = True
+        if clean_dev and clean_dev != cfg.get("esp_device_name", ""):
+            esp_changed = True
+        if esp_changed:
+            cfg["dashboard_locked"] = False
+            changed = True
+        else:
+            clean_loc = ""
+            clean_dev = ""
+            has_coords = False
+
+    if clean_loc:
+        parts = [p.strip() for p in clean_loc.split(",", 1)]
+        cfg["city"] = parts[0] or clean_loc
+        cfg["state"] = parts[1] if len(parts) == 2 and parts[1] else ""
+        cfg["location_name"] = clean_loc
+        cfg["custom_location_name"] = True
+        if source != "dashboard":
+            cfg["esp_location_name"] = clean_loc
+        changed = True
+
+    if clean_dev:
+        cfg["device_name"] = clean_dev
+        if source != "dashboard":
+            cfg["esp_device_name"] = clean_dev
+        changed = True
+
+    if has_coords:
         la = round(float(lat), 6)
         ln = round(float(lng), 6)
         cfg["lat"] = la
         cfg["lng"] = ln
-        if abs(la - DEFAULT_STATION_CONFIG["lat"]) <= 0.05 and abs(ln - DEFAULT_STATION_CONFIG["lng"]) <= 0.05:
-            cfg["city"] = DEFAULT_STATION_CONFIG["city"]
-            cfg["state"] = DEFAULT_STATION_CONFIG["state"]
-        else:
-            cfg["city"] = "Custom Station"
-            cfg["state"] = _format_coord_state(la, ln)
+        if source != "dashboard":
+            cfg["esp_lat"] = la
+            cfg["esp_lng"] = ln
+        if not cfg.get("custom_location_name"):
+            if abs(la - DEFAULT_STATION_CONFIG["lat"]) <= 0.05 and abs(ln - DEFAULT_STATION_CONFIG["lng"]) <= 0.05:
+                cfg["city"] = DEFAULT_STATION_CONFIG["city"]
+                cfg["state"] = DEFAULT_STATION_CONFIG["state"]
+            else:
+                cfg["city"] = "Custom Station"
+                cfg["state"] = _format_coord_state(la, ln)
         changed = True
 
     if tz_offset is not None:
@@ -128,17 +207,31 @@ def update_station_config(lat: float = None, lng: float = None, tz_offset: int =
     return cfg
 
 
+def to_utc_iso(dt: datetime | None) -> str | None:
+    """Serialize naive-UTC or aware datetime as an explicit UTC ISO-8601 Z string."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z")
+
+
 def insert_reading(db, data: dict):
-    # Use device time if provided, otherwise use current time
-    timestamp_val = datetime.now(timezone.utc)
+    # Store naive UTC timestamps so PostgreSQL TIMESTAMP columns in local timezones do not shift them.
+    timestamp_val = datetime.now(timezone.utc).replace(tzinfo=None)
     if data.get("device_time"):
         try:
             parsed_dt = datetime.strptime(data.get("device_time"), "%Y-%m-%d %H:%M:%S")
             tz_min = data.get("tz_offset")
-            if tz_min is not None:
-                timestamp_val = (parsed_dt - timedelta(minutes=int(tz_min))).replace(tzinfo=timezone.utc)
+            if tz_min is None:
+                tz_min = get_station_config().get("tz_offset", 0)
+            tz_int = int(tz_min)
+            if -720 <= tz_int <= 840:
+                timestamp_val = (parsed_dt - timedelta(minutes=tz_int)).replace(tzinfo=None)
             else:
-                timestamp_val = parsed_dt
+                timestamp_val = parsed_dt.replace(tzinfo=None)
         except (ValueError, TypeError):
             pass
 

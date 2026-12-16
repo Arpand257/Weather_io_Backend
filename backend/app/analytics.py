@@ -185,7 +185,7 @@ def calculate_device_health(latest, readings_today_count: int = 0, first_reading
     return {
         "device": {
             "id": "ESP8266-WX-001",
-            "name": "SmartWeather Station NodeMCU",
+            "name": (location.get("device_name") if location and location.get("device_name") else "SmartWeather Station NodeMCU"),
             "firmware": "1.2.0",
             "status": iot_status,
             "online": is_online,
@@ -199,7 +199,7 @@ def calculate_device_health(latest, readings_today_count: int = 0, first_reading
                 "lat": round(float(location["lat"]), 6) if (location and location.get("lat") is not None) else 22.7383,
                 "lng": round(float(location["lng"]), 6) if (location and location.get("lng") is not None) else 88.4797,
                 "city": (location.get("city") if location and location.get("city") else "Barrackpore"),
-                "state": (location.get("state") if location and location.get("state") else "West Bengal"),
+                "state": (location.get("state") if (location and "state" in location and location.get("state") is not None) else "West Bengal"),
             },
         },
         "sensors": sensors,

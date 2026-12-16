@@ -19,9 +19,12 @@ from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(title="SmartWeatherDash API")
 
+_cors_origins_env = os.getenv("CORS_ORIGINS", "")
+_cors_origins = [o.strip() for o in _cors_origins_env.split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"http://(localhost|127\.0\.0\.1|\[::1\]):55[0-9]{2}",
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1|\[::1\])(:(55\d{2}|517\d|417\d|300\d|808\d))?",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -41,30 +44,75 @@ class SensorData(BaseModel):
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     tz_offset: Optional[int] = None
+    location_name: Optional[str] = None
+    device_name: Optional[str] = None
+
+class StationConfigPayload(BaseModel):
+    device_name: Optional[str] = None
+    location_name: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    tz_offset: Optional[int] = None
+
 
 @app.get("/api/health")
 async def health_check():
     return {"status": "healthy"}
 
+
+@app.get("/api/station/config")
+async def get_station_config_endpoint():
+    return database.get_station_config()
+
+
+@app.post("/api/station/config")
+async def update_station_config_endpoint(payload: StationConfigPayload):
+    return database.update_station_config(
+        lat=payload.latitude,
+        lng=payload.longitude,
+        tz_offset=payload.tz_offset,
+        location_name=payload.location_name,
+        device_name=payload.device_name,
+        source="dashboard",
+    )
+
 @app.post("/api/ingest")
 async def ingest_data(data: SensorData, db: Session = Depends(database.get_db)):
     database.insert_reading(db, data.model_dump())
-    if data.latitude is not None and data.longitude is not None:
+    if (
+        (data.latitude is not None and data.longitude is not None)
+        or data.tz_offset is not None
+        or data.location_name is not None
+        or data.device_name is not None
+    ):
         database.update_station_config(
             lat=data.latitude,
             lng=data.longitude,
             tz_offset=data.tz_offset,
+            location_name=data.location_name,
+            device_name=data.device_name,
         )
-    elif data.tz_offset is not None:
-        database.update_station_config(tz_offset=data.tz_offset)
     return {"status": "success", "recorded": True}
+
+def _serialize_reading(reading) -> dict:
+    return {
+        "id": reading.id,
+        "timestamp": database.to_utc_iso(reading.timestamp),
+        "temperature": reading.temperature,
+        "humidity": reading.humidity,
+        "pressure": reading.pressure,
+        "air_quality": reading.air_quality,
+        "sunlight": reading.sunlight,
+        "rain": reading.rain,
+    }
+
 
 @app.get("/api/weather/current")
 async def get_current_weather(db: Session = Depends(database.get_db)):
     latest = database.get_latest_reading(db)
     if not latest:
         raise HTTPException(status_code=404, detail="No weather data found")
-    return latest
+    return _serialize_reading(latest)
 
 @app.get("/api/weather/history")
 async def get_weather_history(
@@ -87,10 +135,11 @@ async def get_weather_history(
     }
     if range and range in range_hours:
         since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=range_hours[range])
-        return database.get_history_since(db, since, limit=max(limit, 240))
+        rows = database.get_history_since(db, since, limit=max(limit, 240))
+        return [_serialize_reading(r) for r in rows]
 
     history = database.get_history(db, limit)
-    return history
+    return [_serialize_reading(r) for r in history]
 
 from app.ml_model import predictor
 
@@ -167,7 +216,7 @@ async def get_weather_score_post(payload: dict = Body(default=None), db: Session
 async def get_device_health_endpoint(db: Session = Depends(database.get_db)):
     latest = database.get_latest_reading(db)
     now = datetime.now(timezone.utc)
-    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
     count_today = database.get_readings_count_since(db, today_start)
     first_reading = database.get_first_reading(db)
     station = database.get_station_config()
@@ -219,10 +268,8 @@ register_new_endpoints(app)
 # Keep the dashboard and API on the same origin.
 from fastapi.staticfiles import StaticFiles
 
-frontend_dir = os.path.join(os.path.dirname(backend_dir), "frontend")
+frontend_dir = os.path.join(os.path.dirname(backend_dir), "Weather-IQ-")
 if os.path.isdir(frontend_dir):
-    app.mount("/assets", StaticFiles(directory=frontend_dir), name="assets")
-
     # Register last so API routes take priority over static files.
     app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="dashboard")
 

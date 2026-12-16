@@ -260,3 +260,336 @@ def test_insert_reading_converts_local_device_time_using_tz_offset():
     )
     assert len(added) == 1
     assert added[0].timestamp.replace(tzinfo=None) == datetime(2026, 12, 11, 10, 0, 0)
+
+
+def test_insert_reading_falls_back_to_station_tz_offset_when_omitted(monkeypatch, tmp_path):
+    cfg_file = tmp_path / "station_config.json"
+    monkeypatch.setenv("STATION_CONFIG_PATH", str(cfg_file))
+    database.update_station_config(lat=22.738318, lng=88.479709, tz_offset=330)
+    added = []
+
+    class DummyDB:
+        def add(self, obj):
+            added.append(obj)
+
+        def commit(self):
+            pass
+
+        def refresh(self, obj):
+            pass
+
+    database.insert_reading(
+        DummyDB(),
+        {
+            "temperature": 26.0,
+            "humidity": 60.0,
+            "pressure": 1012.0,
+            "air_quality": 42.0,
+            "device_time": "2026-12-15 15:30:00",
+        },
+    )
+    assert len(added) == 1
+    assert added[0].timestamp.replace(tzinfo=None) == datetime(2026, 12, 15, 10, 0, 0)
+
+
+def test_current_and_history_serialize_explicit_utc_z_timestamps(monkeypatch):
+    r1 = _make_reading(minutes_ago=2, temp=28.4)
+    _patch_db_fn(monkeypatch, "get_latest_reading", lambda db: r1)
+    _patch_db_fn(monkeypatch, "get_history", lambda db, limit=24: [r1])
+    _patch_db_fn(monkeypatch, "get_total_readings_count", lambda db: 1)
+
+    cur = client.get("/api/weather/current")
+    assert cur.status_code == 200
+    assert cur.json()["timestamp"].endswith("Z")
+
+    hist = client.get("/api/weather/history?limit=5")
+    assert hist.status_code == 200
+    assert hist.json()[0]["timestamp"].endswith("Z")
+
+
+def test_forecast_includes_sunrise_sunset_and_accurate_weekday_labels(monkeypatch, tmp_path):
+    cfg_file = tmp_path / "station_config.json"
+    monkeypatch.setenv("STATION_CONFIG_PATH", str(cfg_file))
+    _patch_db_fn(monkeypatch, "get_latest_reading", lambda db: _make_reading(minutes_ago=1))
+
+    resp = client.get("/api/weather/forecast")
+    assert resp.status_code == 200
+    days = resp.json()
+    assert len(days) == 7
+    assert days[0]["day"] == "Today"
+    assert days[1]["day"] == "Tomorrow"
+    expected_weekdays = {
+        (datetime.now(timezone.utc) + timedelta(minutes=330) + timedelta(days=i)).strftime("%A")
+        for i in range(2, 7)
+    }
+    assert {days[i]["day"] for i in range(2, 7)} == expected_weekdays
+    for entry in days:
+        assert "sunrise" in entry and ("AM" in entry["sunrise"] or "PM" in entry["sunrise"])
+        assert "sunset" in entry and ("AM" in entry["sunset"] or "PM" in entry["sunset"])
+
+
+def test_account_lifecycle_saved_places_and_cors_credentials(monkeypatch, tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    engine = create_engine("sqlite:///" + str(tmp_path / "acct_contract.db"))
+    database.Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+
+    def _acct_db():
+        with sessions() as db:
+            yield db
+
+    monkeypatch.setitem(app.dependency_overrides, database.get_db, _acct_db)
+
+    try:
+        with TestClient(app, headers={"X-Weather-Client": "dashboard"}) as acct:
+            me_anon = acct.get("/api/account/me", headers={"Origin": "http://127.0.0.1:5500"})
+            assert me_anon.status_code == 200
+            assert me_anon.json() == {"username": None, "places": []}
+            assert me_anon.headers.get("access-control-allow-origin") == "http://127.0.0.1:5500"
+            assert me_anon.headers.get("access-control-allow-credentials") == "true"
+
+            unauth_place = acct.post(
+                "/api/account/places",
+                json={"name": "Kolkata", "city_id": 1275004, "lat": 22.5726, "lng": 88.3639},
+            )
+            assert unauth_place.status_code == 401
+
+            reg = acct.post("/api/account/register", json={"username": "Arpan", "password": "secret1234"})
+            assert reg.status_code == 200
+            assert reg.json() == {"username": "arpan", "places": []}
+
+            saved = acct.post(
+                "/api/account/places",
+                json={"name": "Kolkata", "city_id": 1275004, "lat": 22.5726, "lng": 88.3639},
+            )
+            assert saved.status_code == 200
+            assert len(saved.json()["places"]) == 1
+            assert saved.json()["places"][0]["name"] == "Kolkata"
+
+            deleted = acct.delete("/api/account/places/1275004")
+            assert deleted.status_code == 200
+            assert deleted.json()["places"] == []
+
+            logged_out = acct.post("/api/account/logout")
+            assert logged_out.status_code == 200
+            assert logged_out.json() == {"username": None, "places": []}
+    finally:
+        engine.dispose()
+
+
+def test_assistant_weather_iq_payload_strings_and_partial_external(monkeypatch):
+    _patch_db_fn(monkeypatch, "get_latest_reading", lambda db: None)
+    _patch_db_fn(monkeypatch, "get_history", lambda db, limit=24: [])
+    _patch_db_fn(monkeypatch, "get_readings_count_since", lambda db, since: 0)
+    _patch_db_fn(monkeypatch, "get_first_reading", lambda db: None)
+
+    res = client.post(
+        "/api/ai/assistant",
+        json={
+            "query": "Compare my local sensor with the external city weather",
+            "context": {
+                "iotData": {
+                    "current": {
+                        "temperature": 28.0,
+                        "humidity": 65.0,
+                        "pressure": None,
+                        "air_quality": 64,
+                        "rain": "No Rain",
+                        "sunlight": "Bright",
+                    }
+                },
+                "externalWeather": {
+                    "current": {"city": "Delhi", "temperature": 24.0, "humidity": None, "pressure": None}
+                },
+            },
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert "Delhi" in body["answer"]
+    assert "64" in str(body["sources"]) or "28.0" in body["answer"]
+
+
+def test_weather_iq_static_frontend_assets_served():
+    for path in ("/", "/app.js", "/explore.js", "/feedback.js", "/style.css", "/icons.svg"):
+        r = client.get(path)
+        assert r.status_code == 200, f"Expected 200 for {path}, got {r.status_code}"
+
+
+def test_ingest_persists_separate_device_and_location_names(monkeypatch, tmp_path):
+    cfg_file = tmp_path / "station_config.json"
+    monkeypatch.setenv("STATION_CONFIG_PATH", str(cfg_file))
+
+    monkeypatch.setattr(main_module.database, "insert_reading", lambda db, data: None)
+    monkeypatch.setattr(main_module.database, "get_latest_reading", lambda db: _make_reading(minutes_ago=1))
+    monkeypatch.setattr(main_module.database, "get_readings_count_since", lambda db, since: 5)
+    monkeypatch.setattr(main_module.database, "get_first_reading", lambda db: _make_reading(minutes_ago=30))
+
+    # Single-word custom location near default Barrackpore coords must not revert to Barrackpore
+    res1 = client.post(
+        "/api/ingest",
+        json={
+            "temperature": 25.0,
+            "humidity": 65.0,
+            "pressure": 1012.0,
+            "air_quality": 40.0,
+            "latitude": 22.710000,
+            "longitude": 88.460000,
+            "tz_offset": 330,
+            "device_name": "Farm 1",
+            "location_name": "Sodepur",
+        },
+    )
+    assert res1.status_code == 200
+
+    health1 = client.get("/api/iot/health").json()
+    assert health1["device"]["name"] == "Farm 1"
+    assert health1["device"]["location"]["city"] == "Sodepur"
+    assert health1["device"]["location"]["state"] == ""
+
+    # Comma-separated location updates city + state cleanly
+    res2 = client.post(
+        "/api/ingest",
+        json={
+            "temperature": 26.0,
+            "humidity": 62.0,
+            "pressure": 1011.0,
+            "air_quality": 44.0,
+            "latitude": 22.5726,
+            "longitude": 88.3639,
+            "tz_offset": 330,
+            "device_name": "Home 1",
+            "location_name": "Salt Lake, Kolkata",
+        },
+    )
+    assert res2.status_code == 200
+
+    health2 = client.get("/api/iot/health").json()
+    assert health2["device"]["name"] == "Home 1"
+    assert health2["device"]["location"]["city"] == "Salt Lake"
+    assert health2["device"]["location"]["state"] == "Kolkata"
+
+    # Follow-up coordinate-only packet keeps custom location_name intact
+    res3 = client.post(
+        "/api/ingest",
+        json={
+            "temperature": 26.5,
+            "humidity": 61.0,
+            "pressure": 1011.0,
+            "air_quality": 42.0,
+            "latitude": 22.5726,
+            "longitude": 88.3639,
+        },
+    )
+    assert res3.status_code == 200
+    health3 = client.get("/api/iot/health").json()
+    assert health3["device"]["location"]["city"] == "Salt Lake"
+    assert health3["device"]["location"]["state"] == "Kolkata"
+
+
+def test_dashboard_station_config_persists_and_survives_default_esp_packets(monkeypatch, tmp_path):
+    cfg_file = tmp_path / "station_config.json"
+    monkeypatch.setenv("STATION_CONFIG_PATH", str(cfg_file))
+
+    monkeypatch.setattr(main_module.database, "insert_reading", lambda db, data: None)
+    monkeypatch.setattr(main_module.database, "get_latest_reading", lambda db: _make_reading(minutes_ago=1))
+    monkeypatch.setattr(main_module.database, "get_readings_count_since", lambda db, since: 5)
+    monkeypatch.setattr(main_module.database, "get_first_reading", lambda db: _make_reading(minutes_ago=30))
+
+    # ESP initially reports default Home 1 / Barrackpore
+    client.post(
+        "/api/ingest",
+        json={
+            "temperature": 24.0,
+            "humidity": 65.0,
+            "pressure": 1012.0,
+            "air_quality": 45.0,
+            "latitude": 22.738318,
+            "longitude": 88.479709,
+            "tz_offset": 330,
+            "device_name": "Home 1",
+            "location_name": "Barrackpore, West Bengal",
+        },
+    )
+
+    # User updates station & location via dashboard API
+    dash_res = client.post(
+        "/api/station/config",
+        json={
+            "device_name": "Farm 1",
+            "location_name": "Siliguri, West Bengal",
+            "latitude": 26.7271,
+            "longitude": 88.3953,
+        },
+    )
+    assert dash_res.status_code == 200
+    assert client.get("/api/station/config").json()["city"] == "Siliguri"
+
+    # Unchanged ESP defaults do not clobber dashboard choice
+    client.post(
+        "/api/ingest",
+        json={
+            "temperature": 24.5,
+            "humidity": 66.0,
+            "pressure": 1012.0,
+            "air_quality": 44.0,
+            "latitude": 22.738318,
+            "longitude": 88.479709,
+            "tz_offset": 330,
+            "device_name": "Home 1",
+            "location_name": "Barrackpore, West Bengal",
+        },
+    )
+    health = client.get("/api/iot/health").json()
+    assert health["device"]["name"] == "Farm 1"
+    assert health["device"]["location"]["city"] == "Siliguri"
+    assert health["device"]["location"]["state"] == "West Bengal"
+
+    # When ESP portal sends a genuinely new changed location, backend accepts it
+    client.post(
+        "/api/ingest",
+        json={
+            "temperature": 25.0,
+            "humidity": 60.0,
+            "pressure": 1013.0,
+            "air_quality": 40.0,
+            "latitude": 22.5726,
+            "longitude": 88.3639,
+            "tz_offset": 330,
+            "device_name": "Garden 2",
+            "location_name": "Kolkata, West Bengal",
+        },
+    )
+    health_new = client.get("/api/iot/health").json()
+    assert health_new["device"]["name"] == "Garden 2"
+    assert health_new["device"]["location"]["city"] == "Kolkata"
+
+
+def test_insert_reading_stores_naive_utc_for_postgres_compatibility():
+    added = []
+
+    class DummyDB:
+        def add(self, obj):
+            added.append(obj)
+
+        def commit(self):
+            pass
+
+        def refresh(self, obj):
+            pass
+
+    database.insert_reading(
+        DummyDB(),
+        {
+            "temperature": 22.0,
+            "humidity": 60.0,
+            "pressure": 1012.0,
+            "air_quality": 40.0,
+            "device_time": "2026-12-15 22:14:29",
+            "tz_offset": 330,
+        },
+    )
+    assert added[0].timestamp.tzinfo is None
+    assert added[0].timestamp == datetime(2026, 12, 15, 16, 44, 29)

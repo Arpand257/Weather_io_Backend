@@ -173,11 +173,27 @@ def build_weather_context(db_session, payload_context: Optional[Dict[str, Any]] 
             ts = ts.replace(tzinfo=timezone.utc)
         data_age_mins = round((now - ts).total_seconds() / 60.0, 1)
     elif fe_current:
-        temp = float(fe_current.get("temperature", 25.0))
-        humidity = float(fe_current.get("humidity", 60.0))
-        pressure = float(fe_current.get("pressure", 1013.25))
-        aqi = float(fe_current.get("air_quality", fe_current.get("aqi", 50.0)))
-        rain_status = "Raining" if fe_current.get("rain") else (fe_current.get("rainStatus") or "No Rain")
+        def _as_float(val, default: float) -> float:
+            try:
+                return float(val) if val is not None else default
+            except (TypeError, ValueError):
+                return default
+
+        temp = _as_float(fe_current.get("temperature"), 25.0)
+        humidity = _as_float(fe_current.get("humidity"), 60.0)
+        raw_press = _as_float(fe_current.get("pressure"), 1013.25)
+        pressure = raw_press if raw_press > 500 else 1013.25
+        aqi = _as_float(
+            fe_current.get("aqi") if fe_current.get("aqi") is not None else fe_current.get("air_quality"),
+            50.0,
+        )
+        rain_val = fe_current.get("rain")
+        if isinstance(rain_val, bool):
+            rain_status = "Raining" if rain_val else (fe_current.get("rainStatus") or "No Rain")
+        elif isinstance(rain_val, str):
+            rain_status = "Raining" if rain_val.strip().lower() in ("raining", "wet", "rain", "true", "yes", "1") else "No Rain"
+        else:
+            rain_status = fe_current.get("rainStatus") or "No Rain"
         sunlight = fe_current.get("sunlight") or "Bright"
         data_age_mins = 0.0
     else:
@@ -756,16 +772,20 @@ def _generate_local_nlu_response(
             if ext and ext.get("current"):
                 ec = ext["current"]
                 city_name = ec.get("city") or (ext.get("location") or {}).get("city") or "Selected City"
-                tdiff = round(c["temperature"] - float(ec.get("temperature", c["temperature"])), 1)
-                hdiff = round(c["humidity"] - float(ec.get("humidity", c["humidity"])), 1)
+                ext_temp = ec.get("temperature") if ec.get("temperature") is not None else c["temperature"]
+                ext_hum = ec.get("humidity") if ec.get("humidity") is not None else c["humidity"]
+                tdiff = round(c["temperature"] - float(ext_temp), 1)
+                hdiff = round(c["humidity"] - float(ext_hum), 1)
                 source = "The station" if ctx["has_live_db"] else "The sample reading"
                 temperature = f"{abs(tdiff)}°C {'warmer' if tdiff > 0 else 'cooler'}" if tdiff else "at the same temperature"
                 humidity = f"{abs(hdiff)} percentage points {'higher' if hdiff > 0 else 'lower'}" if hdiff else "unchanged"
+                temp_display = f"{ec.get('temperature')}°C" if ec.get("temperature") is not None else "--"
+                hum_display = f"{ec.get('humidity')}% humidity" if ec.get("humidity") is not None else "humidity unavailable"
                 parts.append(
-                    f"{city_name} has {ec.get('temperature')}°C and {ec.get('humidity')}% humidity. "
+                    f"{city_name} has {temp_display} and {hum_display}. "
                     f"{source} is {temperature} ({c['temperature']}°C), with humidity {humidity} ({c['humidity']}%)."
                 )
-                add_source(city_name, f"{ec.get('temperature')}°C • {ec.get('humidity')}%", "EXTERNAL")
+                add_source(city_name, f"{temp_display} • {hum_display}", "EXTERNAL")
                 add_source("Local IoT", f"{c['temperature']}°C • {c['humidity']}%", c["source_type"])
             else:
                 parts.append("Open Compare and select a city or your device location, then ask me to compare again.")
