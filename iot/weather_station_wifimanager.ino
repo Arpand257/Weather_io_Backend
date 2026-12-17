@@ -103,15 +103,23 @@ DeviceConfig deviceConfig = {
     0};
 
 bool shouldSaveConfig = false;
+bool portalParamsPersisted = false;
 bool bmpAvailable = false;
 ESP8266WebServer lanServer(80);
 bool lanServerStarted = false;
+
+WiFiManagerParameter *g_paramSrv = nullptr;
+WiFiManagerParameter *g_paramDev = nullptr;
+WiFiManagerParameter *g_paramLoc = nullptr;
+WiFiManagerParameter *g_paramLat = nullptr;
+WiFiManagerParameter *g_paramLng = nullptr;
+WiFiManagerParameter *g_paramTime = nullptr;
 
 unsigned long lastSend = 0;
 const unsigned long sendInterval = 300000; // 5 minutes (in milliseconds)
 
 // Lightweight captive portal theme + separate sections + laptop-time sync in PROGMEM.
-const char PORTAL_HEAD[] PROGMEM = R"rawliteral(<style>*{box-sizing:border-box}body{margin:0;padding:12px;background:radial-gradient(circle at 20% 0,#0f2942,#080f1e 65%);color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;min-height:100vh}body>div,.wrap{max-width:430px!important;margin:10px auto!important;padding:18px!important;background:rgba(15,23,42,.92)!important;border:1px solid rgba(56,189,248,.25);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,.45);text-align:left!important;display:block!important}.sec{margin-top:12px;padding:11px;border-radius:11px;background:rgba(30,41,59,.45);border:1px solid rgba(148,163,184,.18)}.st{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#38bdf8;margin-bottom:4px}.row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}label,.lb{display:block;margin:8px 0 3px;font-size:12px;font-weight:600;color:#94a3b8}input,select{width:100%!important;padding:9px 11px!important;background:#0b1220!important;color:#f1f5f9!important;border:1px solid #334155!important;border-radius:9px!important;font-size:14px!important;outline:none}input:focus{border-color:#38bdf8!important;box-shadow:0 0 0 3px rgba(56,189,248,.18)}button,input[type=submit]{width:100%!important;margin-top:13px!important;padding:11px!important;border:0!important;border-radius:10px!important;background:linear-gradient(135deg,#0284c7,#2563eb)!important;color:#fff!important;font-size:14px!important;font-weight:700!important;cursor:pointer}.btn-warn{background:rgba(239,68,68,.2)!important;border:1px solid rgba(239,68,68,.45)!important;color:#fca5a5!important}.q a,a{color:#38bdf8;text-decoration:none}.q{background:rgba(30,41,59,.55);border:1px solid rgba(148,163,184,.15);border-radius:8px;padding:7px 9px;margin:5px 0}.hd{padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid rgba(148,163,184,.16)}.tt{font-size:17px;font-weight:800;color:#f8fafc}.sub{font-size:12px;color:#38bdf8;margin-top:2px}.b{margin-top:6px;padding:6px 9px;border-radius:8px;font-size:11.5px;line-height:1.35;background:rgba(30,41,59,.7);color:#cbd5e1;border:1px solid rgba(148,163,184,.2)}.ok{background:rgba(16,185,129,.14);color:#6ee7b7;border-color:rgba(16,185,129,.35)}</style><script>(function(){function g(i){return document.getElementById(i)}function nU(v){v=(v||'').trim();if(!v)return'';if(!/^https?:\/\//i.test(v))v='http://'+v;var m=v.match(/^(https?:\/\/)([^\/]+)(.*)$/i);if(!m)return v;var s=m[1],h=m[2],p=m[3]||'';if(/^http:\/\//i.test(s)&&h.indexOf(':')<0&&(!p||p=='/'))h+=':8000';if(!p||p=='/')p='/api/ingest';return s+h+p}function lb(e,t){if(!e)return;var l=document.querySelector('label[for="'+e.id+'"]');if(!l){l=document.createElement('label');l.className='lb';l.htmlFor=e.id;e.parentNode.insertBefore(l,e)}l.textContent=t;return l}function mkSec(fm,t,els){var a=els.filter(Boolean);if(!a.length)return null;var c=document.createElement('div');c.className='sec';var h=document.createElement('div');h.className='st';h.textContent=t;c.appendChild(h);var f=a[0],l=document.querySelector('label[for="'+f.id+'"]')||f;(l.parentNode||fm).insertBefore(c,l);a.forEach(function(e){var lbEl=document.querySelector('label[for="'+e.id+'"]');if(lbEl)c.appendChild(lbEl);c.appendChild(e)});return c}function run(){try{var bx=document.querySelector('body>div,.wrap');if(bx&&!g('sw-hd')){var hd=document.createElement('div');hd.id='sw-hd';hd.className='hd';hd.innerHTML='<div class="tt">SmartWeather Station</div><div class="sub">ESP8266 Wi-Fi, Device &amp; Location Setup</div>';bx.insertBefore(hd,bx.firstChild)}var s=g('s'),p=g('p'),sr=g('srv'),dv=g('dev'),lc=g('loc'),la=g('lat'),ln=g('lng'),tm=g('tm');var fm=(lc||dv||sr||s)&&((lc||dv||sr||s).form)||document.querySelector('form');lb(s,'Wi-Fi Network (SSID)');lb(p,'Wi-Fi Password');lb(sr,'Backend Server IP or URL');lb(dv,'Custom Station Name (e.g. Home 1, Farm 1)');lb(lc,'Location Name (shown on Weather Dashboard)');lb(la,'Latitude (Solar & Lunar)');lb(ln,'Longitude (Solar & Lunar)');if(fm&&!fm.dataset.swSec){fm.dataset.swSec='1';mkSec(fm,'Backend Connection',[sr]);mkSec(fm,'Weather Station Identity',[dv]);var ls=mkSec(fm,'Station Location & Coordinates',[lc,la,ln]);if(ls&&la&&ln){var r=document.createElement('div');r.className='row2';[la,ln].forEach(function(e){var w=document.createElement('div');var x=document.querySelector('label[for="'+e.id+'"]');if(x)w.appendChild(x);w.appendChild(e);r.appendChild(w)});ls.appendChild(r)}}if(sr&&!g('sw-sp')){var sp=document.createElement('div');sp.className='b';sp.id='sw-sp';sr.parentNode.insertBefore(sp,sr.nextSibling);var us=function(){var u=nU(sr.value);sp.textContent=u?'Ingest URL: '+u:'Enter backend IP (e.g. 10.218.2.125)'};sr.addEventListener('input',us);us()}if(tm&&!g('sw-ck')){var tl=document.querySelector('label[for="tm"]');if(tl)tl.style.display='none';tm.style.display='none';var ck=document.createElement('div');ck.className='b ok';ck.id='sw-ck';tm.parentNode.insertBefore(ck,tm);var uc=function(){var d=new Date(),tz=-d.getTimezoneOffset(),sg=tz>=0?'+':'-',az=Math.abs(tz),hh=('0'+Math.floor(az/60)).slice(-2),mm=('0'+(az%60)).slice(-2);tm.value=Math.floor(d.getTime()/1000)+','+tz;ck.textContent='Clock Sync: '+d.toLocaleTimeString()+' (UTC'+sg+hh+':'+mm+')'};uc();setInterval(uc,1000);if(fm)fm.addEventListener('submit',function(){uc();if(sr&&sr.value.trim())sr.value=nU(sr.value)})}}catch(e){}}if(document.readyState=='loading')document.addEventListener('DOMContentLoaded',run);else run()})()</script>)rawliteral";
+const char PORTAL_HEAD[] PROGMEM = R"rawliteral(<style>*{box-sizing:border-box}body{margin:0;padding:12px;background:radial-gradient(circle at 20% 0,#0f2942,#080f1e 65%);color:#e2e8f0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;min-height:100vh}body>div,.wrap{max-width:430px!important;margin:10px auto!important;padding:18px!important;background:rgba(15,23,42,.92)!important;border:1px solid rgba(56,189,248,.25);border-radius:16px;box-shadow:0 16px 40px rgba(0,0,0,.45);text-align:left!important;display:block!important}.sec{margin-top:12px;padding:11px;border-radius:11px;background:rgba(30,41,59,.45);border:1px solid rgba(148,163,184,.18)}.st{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#38bdf8;margin-bottom:4px}.row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}label,.lb{display:block;margin:8px 0 3px;font-size:12px;font-weight:600;color:#94a3b8}input,select{width:100%!important;padding:9px 11px!important;background:#0b1220!important;color:#f1f5f9!important;border:1px solid #334155!important;border-radius:9px!important;font-size:14px!important;outline:none}input:focus{border-color:#38bdf8!important;box-shadow:0 0 0 3px rgba(56,189,248,.18)}button,input[type=submit]{width:100%!important;margin-top:13px!important;padding:11px!important;border:0!important;border-radius:10px!important;background:linear-gradient(135deg,#0284c7,#2563eb)!important;color:#fff!important;font-size:14px!important;font-weight:700!important;cursor:pointer}.btn-warn{background:rgba(239,68,68,.2)!important;border:1px solid rgba(239,68,68,.45)!important;color:#fca5a5!important}svg{width:18px;height:18px;max-width:24px;max-height:24px;vertical-align:middle}.q a,a{color:#38bdf8;text-decoration:none}.q{display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(30,41,59,.55);border:1px solid rgba(148,163,184,.15);border-radius:8px;padding:7px 9px;margin:5px 0}.hd{padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid rgba(148,163,184,.16)}.tt{font-size:17px;font-weight:800;color:#f8fafc}.sub{font-size:12px;color:#38bdf8;margin-top:2px}.b{margin-top:6px;padding:6px 9px;border-radius:8px;font-size:11.5px;line-height:1.35;background:rgba(30,41,59,.7);color:#cbd5e1;border:1px solid rgba(148,163,184,.2)}.ok{background:rgba(16,185,129,.14);color:#6ee7b7;border-color:rgba(16,185,129,.35)}</style><script>(function(){function g(i){return document.getElementById(i)}function nU(v){v=(v||'').trim();if(!v)return'';if(!/^https?:\/\//i.test(v))v='http://'+v;var m=v.match(/^(https?:\/\/)([^\/]+)(.*)$/i);if(!m)return v;var s=m[1],h=m[2],p=m[3]||'';if(/^http:\/\//i.test(s)&&h.indexOf(':')<0&&(!p||p=='/'))h+=':8000';if(!p||p=='/')p='/api/ingest';return s+h+p}function lb(e,t){if(!e)return;var l=document.querySelector('label[for="'+e.id+'"]');if(!l){l=document.createElement('label');l.className='lb';l.htmlFor=e.id;e.parentNode.insertBefore(l,e)}l.textContent=t;return l}function mkSec(fm,t,els){var a=els.filter(Boolean);if(!a.length)return null;var c=document.createElement('div');c.className='sec';var h=document.createElement('div');h.className='st';h.textContent=t;c.appendChild(h);var f=a[0],l=document.querySelector('label[for="'+f.id+'"]')||f;(l.parentNode||fm).insertBefore(c,l);a.forEach(function(e){var lbEl=document.querySelector('label[for="'+e.id+'"]');if(lbEl)c.appendChild(lbEl);c.appendChild(e)});return c}function run(){try{var bx=document.querySelector('body>div,.wrap');if(bx&&!g('sw-hd')){var hd=document.createElement('div');hd.id='sw-hd';hd.className='hd';hd.innerHTML='<div class="tt">SmartWeather Station</div><div class="sub">ESP8266 Wi-Fi, Device &amp; Location Setup</div>';bx.insertBefore(hd,bx.firstChild)}var s=g('s'),p=g('p'),sr=g('srv'),dv=g('dev'),lc=g('loc'),la=g('lat'),ln=g('lng'),tm=g('tm');var fm=(lc||dv||sr||s)&&((lc||dv||sr||s).form)||document.querySelector('form');lb(s,'Wi-Fi Network (SSID)');lb(p,'Wi-Fi Password');lb(sr,'Backend Server IP or URL');lb(dv,'Custom Station Name (e.g. Home 1, Farm 1)');lb(lc,'Location Name (shown on Weather Dashboard)');lb(la,'Latitude (Solar & Lunar)');lb(ln,'Longitude (Solar & Lunar)');if(fm&&!fm.dataset.swSec){fm.dataset.swSec='1';mkSec(fm,'Backend Connection',[sr]);mkSec(fm,'Weather Station Identity',[dv]);var ls=mkSec(fm,'Station Location & Coordinates',[lc,la,ln]);if(ls&&la&&ln){var r=document.createElement('div');r.className='row2';[la,ln].forEach(function(e){var w=document.createElement('div');var x=document.querySelector('label[for="'+e.id+'"]');if(x)w.appendChild(x);w.appendChild(e);r.appendChild(w)});ls.appendChild(r)}}if(sr&&!g('sw-sp')){var sp=document.createElement('div');sp.className='b';sp.id='sw-sp';sr.parentNode.insertBefore(sp,sr.nextSibling);var us=function(){var u=nU(sr.value);sp.textContent=u?'Ingest URL: '+u:'Enter backend IP (e.g. 10.218.2.125)'};sr.addEventListener('input',us);us()}if(tm&&!g('sw-ck')){var tl=document.querySelector('label[for="tm"]');if(tl)tl.style.display='none';tm.style.display='none';var ck=document.createElement('div');ck.className='b ok';ck.id='sw-ck';tm.parentNode.insertBefore(ck,tm);var uc=function(){var d=new Date(),tz=-d.getTimezoneOffset(),sg=tz>=0?'+':'-',az=Math.abs(tz),hh=('0'+Math.floor(az/60)).slice(-2),mm=('0'+(az%60)).slice(-2);tm.value=Math.floor(d.getTime()/1000)+','+tz;ck.textContent='Clock Sync: '+d.toLocaleTimeString()+' (UTC'+sg+hh+':'+mm+')'};uc();setInterval(uc,1000);if(fm)fm.addEventListener('submit',function(){uc();if(sr&&sr.value.trim())sr.value=nU(sr.value)})}}catch(e){}}if(document.readyState=='loading')document.addEventListener('DOMContentLoaded',run);else run()})()</script>)rawliteral";
 
 // ==============================
 // Config & Helper Functions
@@ -242,11 +250,6 @@ void applyClockSync(uint32_t seedEpoch, int32_t tzMin) {
   }
 }
 
-void saveConfigCallback() {
-  Serial.println("[WIFI-MGR] Configuration updated by user in captive portal.");
-  shouldSaveConfig = true;
-}
-
 void saveCustomConfigToEEPROM() {
   deviceConfig.magic = CONFIG_MAGIC;
   EEPROM.begin(EEPROM_SIZE);
@@ -255,6 +258,56 @@ void saveCustomConfigToEEPROM() {
   EEPROM.end();
   Serial.println(
       "[EEPROM] Station config (URL, Device, Location, Coords, TZ) saved.");
+}
+
+void persistPortalParams() {
+  if (g_paramDev) {
+    Serial.print("[PORTAL] dev=");
+    Serial.println(g_paramDev->getValue());
+    copyTrimmedField(g_paramDev->getValue(), deviceConfig.deviceName,
+                     DEVICE_NAME_MAX_LEN);
+  }
+  if (g_paramLoc) {
+    Serial.print("[PORTAL] loc=");
+    Serial.println(g_paramLoc->getValue());
+    copyTrimmedField(g_paramLoc->getValue(), deviceConfig.locationName,
+                     LOCATION_NAME_MAX_LEN);
+  }
+  if (g_paramSrv) {
+    Serial.print("[PORTAL] srv=");
+    Serial.println(g_paramSrv->getValue());
+    normalizeServerURL(g_paramSrv->getValue(), deviceConfig.serverURL,
+                       SERVER_URL_MAX_LEN);
+  }
+  if (g_paramLat && g_paramLng) {
+    char *endLat = nullptr;
+    char *endLng = nullptr;
+    const char *latRaw = g_paramLat->getValue();
+    const char *lngRaw = g_paramLng->getValue();
+    double parsedFormLat = strtod(latRaw ? latRaw : "", &endLat);
+    double parsedFormLng = strtod(lngRaw ? lngRaw : "", &endLng);
+    if (endLat != latRaw && endLng != lngRaw &&
+        isValidCoordPair(parsedFormLat, parsedFormLng)) {
+      deviceConfig.latitude = parsedFormLat;
+      deviceConfig.longitude = parsedFormLng;
+      deviceConfig.hasCustomCoords = 1;
+    }
+  }
+  if (g_paramTime) {
+    parseLaptopTimeParam(g_paramTime->getValue(), deviceConfig.savedEpoch,
+                         deviceConfig.tzOffsetMin);
+  }
+
+  saveCustomConfigToEEPROM();
+  portalParamsPersisted = true;
+}
+
+void saveConfigCallback() {
+  Serial.println("[WIFI-MGR] Configuration updated by user in captive portal.");
+  shouldSaveConfig = true;
+  if (!portalParamsPersisted) {
+    persistPortalParams();
+  }
 }
 
 void loadCustomConfigFromEEPROM() {
@@ -540,8 +593,17 @@ void setup() {
   WiFiManagerParameter custom_lng("lng", "Longitude", lngBuf, sizeof(lngBuf));
   WiFiManagerParameter custom_time("tm", "Device Clock", tmBuf, sizeof(tmBuf));
 
+  g_paramSrv = &custom_server_url;
+  g_paramDev = &custom_device_name;
+  g_paramLoc = &custom_location_name;
+  g_paramLat = &custom_lat;
+  g_paramLng = &custom_lng;
+  g_paramTime = &custom_time;
+  portalParamsPersisted = false;
+
   WiFiManager wifiManager;
   wifiManager.setCustomHeadElement(portalHead.c_str());
+  wifiManager.setSaveParamsCallback(persistPortalParams);
   wifiManager.setSaveConfigCallback(saveConfigCallback);
   wifiManager.addParameter(&custom_server_url);
   wifiManager.addParameter(&custom_device_name);
@@ -558,6 +620,12 @@ void setup() {
       "           (If not found, Hotspot 'SmartWeather-Setup' will start)");
 
   if (!wifiManager.autoConnect("SmartWeather-Setup", "password123")) {
+    g_paramSrv = nullptr;
+    g_paramDev = nullptr;
+    g_paramLoc = nullptr;
+    g_paramLat = nullptr;
+    g_paramLng = nullptr;
+    g_paramTime = nullptr;
     Serial.println("[WIFI-MGR] Portal timed out without connection. Restarting "
                    "ESP8266...");
     delay(3000);
@@ -570,40 +638,16 @@ void setup() {
   Serial.print("ESP8266 IP Address: ");
   Serial.println(WiFi.localIP());
 
-  // Process & save updated portal parameters if changed
-  if (shouldSaveConfig) {
-    Serial.print("[PORTAL] dev=");
-    Serial.println(custom_device_name.getValue());
-    Serial.print("[PORTAL] loc=");
-    Serial.println(custom_location_name.getValue());
-    Serial.print("[PORTAL] srv=");
-    Serial.println(custom_server_url.getValue());
-
-    normalizeServerURL(custom_server_url.getValue(), deviceConfig.serverURL,
-                       SERVER_URL_MAX_LEN);
-    copyTrimmedField(custom_device_name.getValue(), deviceConfig.deviceName,
-                     DEVICE_NAME_MAX_LEN);
-    copyTrimmedField(custom_location_name.getValue(), deviceConfig.locationName,
-                     LOCATION_NAME_MAX_LEN);
-
-    char *endLat = nullptr;
-    char *endLng = nullptr;
-    const char *latRaw = custom_lat.getValue();
-    const char *lngRaw = custom_lng.getValue();
-    double parsedFormLat = strtod(latRaw ? latRaw : "", &endLat);
-    double parsedFormLng = strtod(lngRaw ? lngRaw : "", &endLng);
-    if (endLat != latRaw && endLng != lngRaw &&
-        isValidCoordPair(parsedFormLat, parsedFormLng)) {
-      deviceConfig.latitude = parsedFormLat;
-      deviceConfig.longitude = parsedFormLng;
-      deviceConfig.hasCustomCoords = 1;
-    }
-
-    parseLaptopTimeParam(custom_time.getValue(), deviceConfig.savedEpoch,
-                         deviceConfig.tzOffsetMin);
-
-    saveCustomConfigToEEPROM();
+  // Ensure portal parameters save even if only SaveConfigCallback fired
+  if (shouldSaveConfig && !portalParamsPersisted) {
+    persistPortalParams();
   }
+  g_paramSrv = nullptr;
+  g_paramDev = nullptr;
+  g_paramLoc = nullptr;
+  g_paramLat = nullptr;
+  g_paramLng = nullptr;
+  g_paramTime = nullptr;
 
   // Synchronize UTC clock & apply laptop timezone offset
   applyClockSync(deviceConfig.savedEpoch, deviceConfig.tzOffsetMin);
